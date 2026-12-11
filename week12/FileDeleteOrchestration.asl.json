@@ -1,0 +1,149 @@
+{
+  "Comment": "FileDeleteOrchestration — deletes a file's note from DynamoDB first and then deletes the S3 object. Input: {\"fileKey\": ..., \"bucketName\": ...}. GetOldNote snapshots any existing FileNotes item so that if S3 DeleteObject fails after retries, RestoreNote puts the original item back.",
+  "StartAt": "GetOldNote",
+  "States": {
+    "GetOldNote": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:getItem",
+      "Parameters": {
+        "TableName": "FileNotes",
+        "Key": {
+          "fileKey": {
+            "S.$": "$.fileKey"
+          }
+        },
+        "ConsistentRead": true
+      },
+      "ResultPath": "$.old",
+      "Retry": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "DeleteNoteFailed"
+        }
+      ],
+      "Next": "DeleteNote"
+    },
+    "DeleteNote": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:deleteItem",
+      "Parameters": {
+        "TableName": "FileNotes",
+        "Key": {
+          "fileKey": {
+            "S.$": "$.fileKey"
+          }
+        }
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "DeleteNoteFailed"
+        }
+      ],
+      "Next": "DeleteObject"
+    },
+    "DeleteObject": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:s3:deleteObject",
+      "Parameters": {
+        "Bucket.$": "$.bucketName",
+        "Key.$": "$.fileKey"
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "CheckOldNoteToRestore"
+        }
+      ],
+      "Next": "DeleteSucceeded"
+    },
+    "DeleteSucceeded": {
+      "Type": "Succeed"
+    },
+    "CheckOldNoteToRestore": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.old.Item.fileKey",
+          "IsPresent": true,
+          "Next": "RestoreNote"
+        }
+      ],
+      "Default": "DeleteObjectFailed"
+    },
+    "RestoreNote": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:putItem",
+      "Parameters": {
+        "TableName": "FileNotes",
+        "Item.$": "$.old.Item"
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.compensationError",
+          "Next": "DeleteObjectFailedRestoreAlsoFailed"
+        }
+      ],
+      "Next": "DeleteObjectFailedNoteRestored"
+    },
+    "DeleteNoteFailed": {
+      "Type": "Fail",
+      "Error": "DeleteNoteFailed",
+      "Cause": "Reading or deleting the note in DynamoDB failed after retries; the S3 object was not touched."
+    },
+    "DeleteObjectFailed": {
+      "Type": "Fail",
+      "Error": "DeleteObjectFailed",
+      "Cause": "S3 DeleteObject failed after retries; the file had no stored note to restore."
+    },
+    "DeleteObjectFailedNoteRestored": {
+      "Type": "Fail",
+      "Error": "DeleteObjectFailedNoteRestored",
+      "Cause": "S3 DeleteObject failed after retries; the deleted DynamoDB note was restored as a compensating action."
+    },
+    "DeleteObjectFailedRestoreAlsoFailed": {
+      "Type": "Fail",
+      "Error": "DeleteObjectFailedRestoreAlsoFailed",
+      "Cause": "S3 DeleteObject failed after retries, AND restoring the DynamoDB note also failed — the file remains in S3 without its note."
+    }
+  }
+}

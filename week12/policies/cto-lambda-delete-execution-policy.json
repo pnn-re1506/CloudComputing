@@ -1,0 +1,23 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "InvokeCheckTokenIsValidOnly",
+      "Effect": "Allow",
+      "Action": "lambda:InvokeFunction",
+      "Resource": "arn:aws:lambda:ap-southeast-1:353842237220:function:CheckTokenIsValid"
+    },
+    {
+      "Sid": "StartAndPollFileDeleteOrchestration",
+      "Effect": "Allow",
+      "Action": [
+        "states:StartExecution",
+        "states:DescribeExecution"
+      ],
+      "Resource": [
+        "arn:aws:states:ap-southeast-1:353842237220:stateMachine:FileDeleteOrchestration",
+        "arn:aws:states:ap-southeast-1:353842237220:execution:FileDeleteOrchestration:*"
+      ]
+    }
+  ]
+}

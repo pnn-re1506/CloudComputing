@@ -1,0 +1,21 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadDeleteAndRestoreFileNotesFromStateMachine",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:GetItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:PutItem"
+      ],
+      "Resource": "arn:aws:dynamodb:ap-southeast-1:353842237220:table/FileNotes"
+    },
+    {
+      "Sid": "DeleteS3ObjectFromStateMachine",
+      "Effect": "Allow",
+      "Action": "s3:DeleteObject",
+      "Resource": "arn:aws:s3:::cloud26-phucnhan-bucket/*"
+    }
+  ]
+}

@@ -1,0 +1,201 @@
+{
+  "Comment": "FileNoteEditOrchestration — overwrites a file's note on the existing partition key without creating a duplicate record, keeping noteEN and noteVI consistent. Input: {\"fileKey\": ..., \"noteEN\": ..., \"noteVI\": ...}. S3UpdateNoteFunction translates noteEN via OpenRouter before starting this execution. UpdateNoteEN writes noteEN (and removes any legacy week-9 note attribute), then UpdateNoteVI writes noteVI only if noteEN still matches. If UpdateNoteVI fails after retries, the item is reverted to its pre-edit snapshot (or deleted if no item existed before).",
+  "StartAt": "GetOldNote",
+  "States": {
+    "GetOldNote": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:getItem",
+      "Parameters": {
+        "TableName": "FileNotes",
+        "Key": {
+          "fileKey": {
+            "S.$": "$.fileKey"
+          }
+        },
+        "ConsistentRead": true
+      },
+      "ResultPath": "$.old",
+      "Retry": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "EditFailedNothingChanged"
+        }
+      ],
+      "Next": "UpdateNoteEN"
+    },
+    "UpdateNoteEN": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "Parameters": {
+        "TableName": "FileNotes",
+        "Key": {
+          "fileKey": {
+            "S.$": "$.fileKey"
+          }
+        },
+        "UpdateExpression": "SET #noteEN = :en REMOVE #note",
+        "ExpressionAttributeNames": {
+          "#noteEN": "noteEN",
+          "#note": "note"
+        },
+        "ExpressionAttributeValues": {
+          ":en": {
+            "S.$": "$.noteEN"
+          }
+        }
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "EditFailedNothingChanged"
+        }
+      ],
+      "Next": "UpdateNoteVI"
+    },
+    "UpdateNoteVI": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "Parameters": {
+        "TableName": "FileNotes",
+        "Key": {
+          "fileKey": {
+            "S.$": "$.fileKey"
+          }
+        },
+        "UpdateExpression": "SET #noteVI = :vi",
+        "ConditionExpression": "#noteEN = :en",
+        "ExpressionAttributeNames": {
+          "#noteEN": "noteEN",
+          "#noteVI": "noteVI"
+        },
+        "ExpressionAttributeValues": {
+          ":en": {
+            "S.$": "$.noteEN"
+          },
+          ":vi": {
+            "S.$": "$.noteVI"
+          }
+        }
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "CheckOldNoteToRevert"
+        }
+      ],
+      "Next": "EditSucceeded"
+    },
+    "EditSucceeded": {
+      "Type": "Succeed"
+    },
+    "CheckOldNoteToRevert": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.old.Item.fileKey",
+          "IsPresent": true,
+          "Next": "RevertNote"
+        }
+      ],
+      "Default": "RevertByDelete"
+    },
+    "RevertNote": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:putItem",
+      "Parameters": {
+        "TableName": "FileNotes",
+        "Item.$": "$.old.Item"
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.compensationError",
+          "Next": "EditFailedRevertAlsoFailed"
+        }
+      ],
+      "Next": "EditFailedReverted"
+    },
+    "RevertByDelete": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:deleteItem",
+      "Parameters": {
+        "TableName": "FileNotes",
+        "Key": {
+          "fileKey": {
+            "S.$": "$.fileKey"
+          }
+        }
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.compensationError",
+          "Next": "EditFailedRevertAlsoFailed"
+        }
+      ],
+      "Next": "EditFailedReverted"
+    },
+    "EditFailedNothingChanged": {
+      "Type": "Fail",
+      "Error": "EditFailedNothingChanged",
+      "Cause": "Reading the existing note or writing noteEN failed after retries; the stored note was not changed."
+    },
+    "EditFailedReverted": {
+      "Type": "Fail",
+      "Error": "EditFailedReverted",
+      "Cause": "Writing noteVI failed after retries; the DynamoDB item was reverted to its previous state so noteEN and noteVI remain consistent."
+    },
+    "EditFailedRevertAlsoFailed": {
+      "Type": "Fail",
+      "Error": "EditFailedRevertAlsoFailed",
+      "Cause": "Writing noteVI failed after retries, AND reverting the DynamoDB item also failed — noteEN and noteVI may now be out of sync."
+    }
+  }
+}
