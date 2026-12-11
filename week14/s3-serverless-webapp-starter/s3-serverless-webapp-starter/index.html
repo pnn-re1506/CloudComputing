@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>S3 Serverless WebApp</title>
+</head>
+<body>
+
+  <div id="loginSection">
+    <h1 id="loginHeading">Log in</h1>
+    <form id="loginForm">
+      <input type="password" id="tokenInput" placeholder="Token" required>
+      <button type="submit" id="loginButton">Log in</button>
+    </form>
+  </div>
+
+  <div id="appSection" style="display: none;">
+    <button type="button" id="languageToggle" onclick="toggleLanguage()" style="float: right;">Tiếng Việt</button>
+    <h1 id="uploadHeading">Upload a file to S3</h1>
+    <label id="bucketLabel">Bucket: <code id="bucket-name"></code></label>
+    <form id="uploadForm">
+      <input type="file" id="fileInput" required>
+      <input type="text" id="noteInput" placeholder="Note about this file">
+      <button type="submit" id="uploadButton">Upload</button>
+    </form>
+    <div id="list"></div>
+  </div>
+
+  <script>
+    // EDIT ME: paste in each function's own Function URL after building
+    // and deploying it from labs/lambda-as-orchestrator-starter.zip and
+    // creating its Function URL in the Lambda console (Configuration ->
+    // Function URL). There is no single app origin anymore — each of
+    // these seven endpoints is a separate Lambda function with its own,
+    // unrelated URL. Compare this to every earlier version of this app,
+    // where every endpoint was just a different path under the same
+    // Tomcat server.
+    const LOGIN_URL = "https://EDIT-ME.lambda-url.ap-southeast-1.on.aws/";
+    const BUCKET_NAME_URL = "https://EDIT-ME.lambda-url.ap-southeast-1.on.aws/";
+    const LIST_URL = "https://EDIT-ME.lambda-url.ap-southeast-1.on.aws/";
+    const DOWNLOAD_URL = "https://EDIT-ME.lambda-url.ap-southeast-1.on.aws/";
+    const DELETE_URL = "https://EDIT-ME.lambda-url.ap-southeast-1.on.aws/";
+    // UPLOAD_URL and UPDATE_URL point at the two functions this
+    // session's own exercise rewrites (direct Bedrock/DynamoDB calls,
+    // no Step Functions) — paste in their Function URLs the same way
+    // as every other endpoint above.
+    const UPLOAD_URL = "https://EDIT-ME.lambda-url.ap-southeast-1.on.aws/";
+    const UPDATE_URL = "https://EDIT-ME.lambda-url.ap-southeast-1.on.aws/";
+
+    // Same as every earlier version: the token lives only in this
+    // page's own memory for the lifetime of this page load, never in
+    // localStorage/sessionStorage/a cookie. See the "Security of vs. in
+    // the Cloud" lecture notes for why.
+    let token = null;
+
+    // New in "Adding AI to the Pipeline": every object this app now
+    // lists carries TWO notes — "note" (English, typed by the user) and
+    // "noteVi" (Vietnamese, written by S3UploadFunction's Step Functions
+    // state machine via a Bedrock call — see FileNotesWithTranslation.asl.json).
+    // This toggle doesn't call any new endpoint or fetch anything new:
+    // S3ListFunction already returns both fields in every response, so
+    // switching language is purely a client-side re-render of data
+    // already sitting in `lastObjects` plus a lookup into UI_TEXT below.
+    // The last page of files fetched is kept here specifically so
+    // toggling language doesn't need a network round trip.
+    let currentLanguage = "en";
+    let lastObjects = [];
+
+    // The fixed, non-note strings on this page, by language. Keeping
+    // them in one object instead of scattered template strings is what
+    // makes applyLanguage() a single, mechanical loop instead of a
+    // function that has to know about every element individually.
+    const UI_TEXT = {
+      en: {
+        loginHeading: "Log in",
+        loginButton: "Log in",
+        uploadHeading: "Upload a file to S3",
+        bucketLabel: "Bucket: ",
+        uploadButton: "Upload",
+        noteInputPlaceholder: "Note about this file",
+        tokenInputPlaceholder: "Token",
+        languageToggle: "Tiếng Việt",
+        tableKey: "Key",
+        tableSize: "Size",
+        tableLastModified: "Last modified",
+        tableNote: "Note",
+        deleteButton: "Delete",
+        deleteConfirm: key => "Delete \"" + key + "\"? This also deletes its note, and cannot be undone.",
+        editButton: "Edit",
+        editPrompt: key => "New note for \"" + key + "\" (replaces the current English note; the Vietnamese translation will be regenerated):",
+        downloadButton: "Download"
+      },
+      vi: {
+        loginHeading: "Đăng nhập",
+        loginButton: "Đăng nhập",
+        uploadHeading: "Tải tệp lên S3",
+        bucketLabel: "Bộ chứa: ",
+        uploadButton: "Tải lên",
+        noteInputPlaceholder: "Ghi chú về tệp này",
+        tokenInputPlaceholder: "Mã truy cập",
+        languageToggle: "English",
+        tableKey: "Tên tệp",
+        tableSize: "Kích thước",
+        tableLastModified: "Sửa đổi lần cuối",
+        tableNote: "Ghi chú",
+        deleteButton: "Xóa",
+        deleteConfirm: key => "Xóa \"" + key + "\"? Ghi chú cũng sẽ bị xóa và không thể hoàn tác.",
+        editButton: "Sửa",
+        editPrompt: key => "Ghi chú mới cho \"" + key + "\" (thay thế ghi chú tiếng Anh hiện tại; bản dịch tiếng Việt sẽ được tạo lại):",
+        downloadButton: "Tải xuống"
+      }
+    };
+
+    function authHeaders() {
+      return { "Authorization": "Bearer " + token };
+    }
+
+    // Re-render every static label on the page from UI_TEXT, then
+    // redraw the file list (which has its own, separate language
+    // lookup for the note column). Called once on login and again
+    // every time the toggle button is clicked.
+    function applyLanguage() {
+      const text = UI_TEXT[currentLanguage];
+      document.getElementById("loginHeading").textContent = text.loginHeading;
+      document.getElementById("loginButton").textContent = text.loginButton;
+      document.getElementById("uploadHeading").textContent = text.uploadHeading;
+      document.getElementById("bucketLabel").firstChild.textContent = text.bucketLabel;
+      document.getElementById("uploadButton").textContent = text.uploadButton;
+      document.getElementById("noteInput").placeholder = text.noteInputPlaceholder;
+      document.getElementById("tokenInput").placeholder = text.tokenInputPlaceholder;
+      document.getElementById("languageToggle").textContent = text.languageToggle;
+      renderObjects();
+    }
+
+    function toggleLanguage() {
+      currentLanguage = (currentLanguage === "en") ? "vi" : "en";
+      applyLanguage();
+    }
+
+    document.getElementById("loginForm").addEventListener("submit", function (event) {
+      event.preventDefault();
+      const submittedToken = document.getElementById("tokenInput").value;
+
+      fetch(LOGIN_URL, {
+        method: "post",
+        body: submittedToken
+      })
+        .then(response => {
+          if (response.ok) {
+            token = submittedToken;
+            document.getElementById("loginSection").style.display = "none";
+            document.getElementById("appSection").style.display = "block";
+            applyLanguage();
+            listObjects();
+            showBucketName();
+          } else {
+            response.text().then(text => alert(text));
+          }
+        })
+        .catch(error => alert("Error: " + error));
+    });
+
+    function showBucketName() {
+      fetch(BUCKET_NAME_URL, { headers: authHeaders() })
+        .then(response => {
+          if (response.ok) {
+            response.text().then(text => {
+              document.getElementById("bucket-name").textContent = text;
+            });
+          } else {
+            response.text().then(text => alert(text));
+          }
+        })
+        .catch(error => alert("Error: " + error));
+    }
+
+    function listObjects() {
+      fetch(LIST_URL, { headers: authHeaders() })
+        .then(response => {
+          if (response.ok) {
+            response.json().then(objects => {
+              lastObjects = objects;
+              renderObjects();
+            });
+          } else {
+            response.text().then(text => alert(text));
+          }
+        })
+        .catch(error => alert("Error: " + error));
+    }
+
+    // Draws the file list table from `lastObjects` (already fetched)
+    // using the current language — no fetch here. Each object carries
+    // both "note" and "noteVi"; this is the one place that picks which
+    // of the two to show, based on currentLanguage.
+    function renderObjects() {
+      const text = UI_TEXT[currentLanguage];
+      let table = "<table><tr><th>" + text.tableKey + "</th><th>" + text.tableSize + "</th><th>"
+          + text.tableLastModified + "</th><th>" + text.tableNote + "</th><th></th></tr>";
+      for (const object of lastObjects) {
+        const note = (currentLanguage === "vi") ? object.noteVi : object.note;
+        const safeKey = object.key.replace(/'/g, "\\'");
+        table += "<tr><td>" + object.key + "</td><td>" + object.size + "</td><td>" + object.lastModified + "</td><td>" + note
+            + "</td><td><button type=\"button\" onclick=\"downloadObject('" + safeKey + "')\">" + text.downloadButton + "</button> "
+            + "<button type=\"button\" onclick=\"editNote('" + safeKey + "')\">" + text.editButton + "</button> "
+            + "<button type=\"button\" onclick=\"deleteObject('" + safeKey + "')\">"
+            + text.deleteButton + "</button></td></tr>";
+      }
+      table += "</table>";
+      document.getElementById("list").innerHTML = table;
+    }
+
+    // DOWNLOAD_URL needs an Authorization header, so this can't be a
+    // plain <a href="..."> — a browser navigation never attaches one.
+    // Fetch the bytes instead (S3DownloadFunction sets isBase64Encoded
+    // on its response, so the Function URL runtime itself decodes the
+    // body before it ever reaches this page — response.blob() sees
+    // plain binary, no base64 decoding needed here), wrap them in a
+    // Blob using the response's own content-type, and trigger a save
+    // via a throwaway <a> + .click() — the standard way to save
+    // fetched bytes to disk without a real navigation.
+    function downloadObject(key) {
+      fetch(DOWNLOAD_URL + "?key=" + encodeURIComponent(key), { headers: authHeaders() })
+        .then(response => {
+          if (response.ok) {
+            response.blob().then(blob => {
+              const url = URL.createObjectURL(blob);
+              const link = document.createElement("a");
+              link.href = url;
+              link.download = key;
+              document.body.appendChild(link);
+              link.click();
+              document.body.removeChild(link);
+              URL.revokeObjectURL(url);
+            });
+          } else {
+            response.text().then(text => alert(text));
+          }
+        })
+        .catch(error => alert("Error: " + error));
+    }
+
+    // New in this lab's delete exercise: one DELETE_URL call per click,
+    // deleting both the S3 object and its FileNotes item inside the one
+    // Lambda invocation — see S3DeleteFunction's own comments for why
+    // the two deletes happen in that order, and why this isn't fully
+    // atomic even so.
+    function deleteObject(key) {
+      if (!confirm(UI_TEXT[currentLanguage].deleteConfirm(key))) {
+        return;
+      }
+
+      fetch(DELETE_URL + "?key=" + encodeURIComponent(key), {
+        method: "delete",
+        headers: authHeaders()
+      })
+        .then(response => {
+          if (response.ok) {
+            listObjects();
+          } else {
+            response.text().then(text => alert(text));
+          }
+        })
+        .catch(error => alert("Error: " + error));
+    }
+
+    // New in this session's exercise: edit a file's note in place. Always
+    // prompts for a new ENGLISH note — same reasoning as upload: there's
+    // no Vietnamese input anywhere on this page, because the Vietnamese
+    // version isn't something the user provides, it's something the
+    // backend regenerates from whatever English note is saved. This
+    // calls UPDATE_URL once; your S3UpdateNoteFunction (built in this
+    // session's lab) owns re-translating and writing both fields.
+    function editNote(key) {
+      const object = lastObjects.find(o => o.key === key);
+      const currentNote = object ? object.note : "";
+      const newNote = prompt(UI_TEXT[currentLanguage].editPrompt(key), currentNote);
+      if (newNote === null || newNote === currentNote) {
+        return;
+      }
+
+      fetch(UPDATE_URL + "?key=" + encodeURIComponent(key), {
+        method: "put",
+        headers: Object.assign({ "Content-Type": "text/plain;charset=UTF-8" }, authHeaders()),
+        body: newNote
+      })
+        .then(response => {
+          if (response.ok) {
+            listObjects();
+          } else {
+            response.text().then(text => alert(text));
+          }
+        })
+        .catch(error => alert("Error: " + error));
+    }
+
+    // Unlike every earlier version, this is NOT a <form method="post"
+    // enctype="multipart/form-data"> submission — there's no servlet
+    // container on the other end to parse that format. The file's raw
+    // bytes go straight into the request body, with the filename in
+    // its own header, matching what S3UploadFunction expects.
+    //
+    // The note travels in its own X-Note header, run through
+    // encodeURIComponent() first. HTTP header values can't safely carry
+    // newlines or arbitrary Unicode the way a JSON/text body can.
+    // Always typed in English here, regardless of currentLanguage —
+    // the Vietnamese version doesn't exist yet at the moment of typing;
+    // it's the state machine's Bedrock call that creates it, after this
+    // upload completes. There's no Vietnamese note *input* on this page
+    // at all, by design: translation is something the backend does to
+    // the note, not something the user provides.
+    document.getElementById("uploadForm").addEventListener("submit", function (event) {
+      event.preventDefault();
+      const file = document.getElementById("fileInput").files[0];
+      if (!file) {
+        return;
+      }
+      const note = document.getElementById("noteInput").value;
+
+      fetch(UPLOAD_URL, {
+        method: "post",
+        headers: Object.assign(
+          { "X-Filename": file.name, "X-Note": encodeURIComponent(note) },
+          authHeaders()),
+        body: file
+      })
+        .then(response => {
+          if (response.ok) {
+            listObjects();
+          } else {
+            response.text().then(text => alert(text));
+          }
+        })
+        .catch(error => alert("Error: " + error));
+    });
+  </script>
+</body>
+</html>

@@ -1,7 +1,15 @@
 # Lambda as Orchestrator — starter source
 
-Source code for all seven Lambda functions behind this app's webapp, as of the start of
-the "Lambda as Orchestrator" session. Two of them — `S3UpdateNoteFunction` and
+Source code for all eight Lambda functions behind this app's webapp, as of the start of
+the "Lambda as Orchestrator" session — the seven Function URL-backed functions, plus
+`check-token-is-valid-lambda/`, the shared-token-checking function every one of them calls
+on every request. **This starter is self-contained: everything needed to deploy and warm
+up this app's Lambda layer from scratch is included here**, even though
+`check-token-is-valid-lambda/` is, in terms of course history, unchanged since the "AWS
+Lambda" session — it's included again here so this zip never depends on a function from
+an earlier session still existing in your account.
+
+Two of the seven Function URL-backed functions — `S3UpdateNoteFunction` and
 `S3UploadFunction` — are this session's own exercise: each is rewritten to call Bedrock
 and DynamoDB directly instead of going through a Step Functions state machine. The other
 five (`LoginFunction`, `S3DeleteFunction`, `S3DownloadFunction`, `S3GetBucketNameFunction`,
@@ -19,9 +27,9 @@ and is deliberately not part of this one.
 
 **Important — `CheckTokenIsValid` needs its own warm-up rule too, separate from all seven
 functions above.** Every one of these seven functions' `AuthCheck.isAuthorized(...)` calls
-a separate, already-deployed Lambda function, `CheckTokenIsValid` (from the "AWS Lambda"
-session), via a real `lambda:InvokeFunction` call, on every single request — not a local
-check. Warming up these seven functions' own sandboxes does nothing for `CheckTokenIsValid`
+`check-token-is-valid-lambda/`'s own deployed function, `CheckTokenIsValid`, via a real
+`lambda:InvokeFunction` call, on every single request — not a local check. Warming up
+these seven functions' own sandboxes does nothing for `CheckTokenIsValid`
 if it's cold: whichever of the seven happens to be invoked first after a quiet stretch pays
 `CheckTokenIsValid`'s own cold-start cost *inline*, inside its own `Duration` — invisible as
 an `Init Duration` on the caller's side, since the caller's own sandbox was never cold at
@@ -65,11 +73,15 @@ fill these in before `mvn clean package`:
 - `TABLE_NAME` (every function except `S3GetBucketNameFunction` and `LoginFunction`, which
   never touch DynamoDB) — already set to `"FileNotes"`, matching the table name from
   "Database Layer with DynamoDB." Change only if your own table is named differently.
+- `check-token-is-valid-lambda/` has no `EDIT ME`/`<angle bracket>` values at all — its one
+  configurable value, the shared secret token, is a Lambda **environment variable**
+  (`TOKEN`), set after deployment in the Lambda console, not in the source.
 
 ## Building and deploying
 
 ```bash
-cd S3UpdateNoteFunction && mvn clean package
+cd check-token-is-valid-lambda && mvn clean package
+cd ../S3UpdateNoteFunction && mvn clean package
 cd ../S3UploadFunction && mvn clean package
 cd ../LoginFunction && mvn clean package
 cd ../S3DeleteFunction && mvn clean package
@@ -77,6 +89,18 @@ cd ../S3DownloadFunction && mvn clean package
 cd ../S3GetBucketNameFunction && mvn clean package
 cd ../S3ListFunction && mvn clean package
 ```
+
+**Deploy `check-token-is-valid-lambda` first** — every one of the other seven functions
+calls it on every request, so nothing else in this app works until it's live:
+1. Create function `CheckTokenIsValid`, Java 21 runtime, upload
+   `check-token-is-valid-lambda/target/check-token-is-valid-lambda.jar`.
+2. Handler: `edu.cloudcomputing26.lambda.CheckTokenIsValid::handleRequest`.
+3. Configuration → Environment variables → add `TOKEN` = your own secret value.
+4. No Function URL needed — this one is only ever invoked via `lambda:InvokeFunction` from
+   the other seven, never directly over HTTP.
+
+See `check-token-is-valid-lambda/README.md` for the full walkthrough and a console test
+checkpoint before wiring up anything else.
 
 For `S3UpdateNoteFunction` and `S3UploadFunction`, deploy each as a **new** Lambda
 function — don't overwrite the existing Step Functions-backed
@@ -87,8 +111,9 @@ DynamoDB `PutItem`, plus S3 `PutObject`/`DeleteObject` for the upload function),
 create a Function URL for each.
 
 The other five functions are unchanged from "Delete and Update, Then Cold Starts" and can
-be deployed the same way they already were in that session, with their existing execution
-roles and Function URLs.
+be deployed the same way they already were in that session, with their own execution
+roles and Function URLs — each one's execution role needs `lambda:InvokeFunction` on
+`CheckTokenIsValid`'s ARN, same as every session since "AWS Lambda."
 
 See the lab handout for the full walkthrough, the questions to work through before
 writing any code, and the checkpoints to verify both the happy path and the forced-failure
