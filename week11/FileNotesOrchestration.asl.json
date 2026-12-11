@@ -1,0 +1,69 @@
+{
+  "Comment": "FileNotesOrchestration — stores both language versions of a file note. Input: {\"fileKey\": ..., \"noteEN\": ..., \"noteVI\": ..., \"bucketName\": ...}. S3UploadFunction translates the English note through OpenRouter and uploads the object before this execution starts (a Step Functions execution input is capped at 256 KB, and is not a place to carry binary file bytes). This state machine writes noteEN and noteVI, retries the DynamoDB call, and deletes the S3 object if every retry fails.",
+  "StartAt": "SaveNoteToDynamoDB",
+  "States": {
+    "SaveNoteToDynamoDB": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:putItem",
+      "Parameters": {
+        "TableName": "FileNotes",
+        "Item": {
+          "fileKey": {
+            "S.$": "$.fileKey"
+          },
+          "noteEN": {
+            "S.$": "$.noteEN"
+          },
+          "noteVI": {
+            "S.$": "$.noteVI"
+          }
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "DeleteOrphanedUpload"
+        }
+      ],
+      "Next": "SaveSucceeded"
+    },
+    "SaveSucceeded": {
+      "Type": "Succeed"
+    },
+    "DeleteOrphanedUpload": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:s3:deleteObject",
+      "Parameters": {
+        "Bucket.$": "$.bucketName",
+        "Key.$": "$.fileKey"
+      },
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.compensationError",
+          "Next": "SaveFailedCompensationAlsoFailed"
+        }
+      ],
+      "Next": "SaveFailed"
+    },
+    "SaveFailed": {
+      "Type": "Fail",
+      "Error": "SaveNoteFailed",
+      "Cause": "DynamoDB PutItem failed after retries; the uploaded S3 object was deleted as a compensating action."
+    },
+    "SaveFailedCompensationAlsoFailed": {
+      "Type": "Fail",
+      "Error": "SaveNoteFailedAndCompensationFailed",
+      "Cause": "DynamoDB PutItem failed after retries, AND the compensating S3 delete also failed — the uploaded file is now orphaned with no note. This failure is a named terminal state in the execution history."
+    }
+  }
+}

@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>S3 Serverless WebApp</title>
+  <style>
+    body {
+      font-family: "Times New Roman", Times, serif;
+      margin: 1.5rem 2rem;
+      background: #fff;
+      color: #000;
+      color-scheme: light;
+    }
+    .title-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
+    .title-row h1 { margin: 0 0 1rem; font-size: 1.6rem; }
+    #langToggle { margin-top: 0.25rem; }
+    #uploadForm { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+    #noteInput { min-width: 16rem; }
+    .visually-hidden {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      border: 0;
+    }
+    table { border-collapse: collapse; margin-top: 1rem; }
+    th, td { padding: 4px 16px 4px 0; text-align: left; vertical-align: top; }
+    th { border-bottom: 2px solid #333; }
+  </style>
+</head>
+<body>
+
+  <div class="title-row">
+    <h1 id="pageHeading" data-i18n="login.title">Log in</h1>
+    <button type="button" id="langToggle" data-i18n="lang.switch">Tiếng Việt</button>
+  </div>
+
+  <div id="loginSection">
+    <form id="loginForm">
+      <input type="password" id="tokenInput" data-i18n-placeholder="login.token" placeholder="Token" required>
+      <button type="submit" data-i18n="login.submit">Log in</button>
+    </form>
+  </div>
+
+  <div id="appSection" style="display: none;">
+    <p><span data-i18n="bucket.label">Bucket:</span> <code id="bucket-name"></code></p>
+    <form id="uploadForm">
+      <input type="file" id="fileInput" class="visually-hidden">
+      <button type="button" id="chooseFile" data-i18n="file.choose">Choose file</button>
+      <span id="fileName"></span>
+      <input type="text" id="noteInput" data-i18n-placeholder="note.placeholder" placeholder="Note about this file (English)">
+      <button type="submit" data-i18n="button.upload">Upload</button>
+    </form>
+    <div id="list"></div>
+  </div>
+
+  <script>
+    const LOGIN_URL = "https://orov5ynge2sjracmu6chdf3hoe0ohjls.lambda-url.ap-southeast-1.on.aws/";
+    const BUCKET_NAME_URL = "https://dnuygk7cax2owbjsfeti4wbabe0oxtoo.lambda-url.ap-southeast-1.on.aws/";
+    const LIST_URL = "https://ewxuwlkar6dqdisrydzopfcuia0ugdru.lambda-url.ap-southeast-1.on.aws/";
+    const UPLOAD_URL = "https://bdps5pr2klxsv4gorlnzfovtiq0xfhtt.lambda-url.ap-southeast-1.on.aws/";
+    const DOWNLOAD_URL = "https://fuakb3n7mctfrrrhfbwqdxqqwu0ijhvv.lambda-url.ap-southeast-1.on.aws/";
+
+    // Fixed page text. File notes are not keys here: each row reads noteEN or noteVI
+    // already stored in DynamoDB. Switching language does not call a translation API.
+    const I18N = {
+      en: {
+        "page.title": "S3 Serverless WebApp",
+        "login.title": "Log in",
+        "login.token": "Token",
+        "login.submit": "Log in",
+        "app.title": "Upload a file to S3",
+        "bucket.label": "Bucket:",
+        "file.choose": "Choose file",
+        "file.none": "No file chosen",
+        "note.placeholder": "Note about this file (English)",
+        "button.upload": "Upload",
+        "column.key": "Key",
+        "column.size": "Size",
+        "column.modified": "Last modified",
+        "column.note": "Note",
+        "button.download": "Download",
+        "lang.switch": "Tiếng Việt",
+        "error.prefix": "Error: ",
+        "error.noFile": "Choose a file before uploading."
+      },
+      vi: {
+        "page.title": "Ứng dụng web S3",
+        "login.title": "Đăng nhập",
+        "login.token": "Mã đăng nhập",
+        "login.submit": "Đăng nhập",
+        "app.title": "Tải một tệp lên S3",
+        "bucket.label": "Bucket:",
+        "file.choose": "Chọn tệp",
+        "file.none": "Chưa chọn tệp",
+        "note.placeholder": "Ghi chú về tệp này (tiếng Anh)",
+        "button.upload": "Tải lên",
+        "column.key": "Tên tệp",
+        "column.size": "Kích thước",
+        "column.modified": "Lần sửa cuối",
+        "column.note": "Ghi chú",
+        "button.download": "Tải xuống",
+        "lang.switch": "English",
+        "error.prefix": "Lỗi: ",
+        "error.noFile": "Hãy chọn một tệp trước khi tải lên."
+      }
+    };
+
+    // Token and language live only in this page's memory. A reload logs the user out
+    // and returns the page to English.
+    let token = null;
+    let lang = "en";
+    let objects = [];
+
+    function t(key) {
+      const bundle = I18N[lang] || I18N.en;
+      return bundle[key] !== undefined ? bundle[key] : key;
+    }
+
+    function applyI18n() {
+      document.documentElement.lang = lang;
+      document.title = t("page.title");
+      document.querySelectorAll("[data-i18n]").forEach(function (el) {
+        el.textContent = t(el.getAttribute("data-i18n"));
+      });
+      document.querySelectorAll("[data-i18n-placeholder]").forEach(function (el) {
+        el.placeholder = t(el.getAttribute("data-i18n-placeholder"));
+      });
+      updateFileName();
+      if (document.getElementById("appSection").style.display !== "none") {
+        renderList();
+      }
+    }
+
+    function setHeading(key) {
+      const heading = document.getElementById("pageHeading");
+      heading.setAttribute("data-i18n", key);
+      heading.textContent = t(key);
+    }
+
+    function authHeaders() {
+      return { "Authorization": "Bearer " + token };
+    }
+
+    function showServerError(response) {
+      response.text().then(function (text) {
+        alert(text || t("error.prefix"));
+      });
+    }
+
+    function showClientError(error) {
+      alert(t("error.prefix") + error);
+    }
+
+    document.getElementById("langToggle").addEventListener("click", function () {
+      lang = (lang === "en") ? "vi" : "en";
+      applyI18n();
+    });
+
+    document.getElementById("chooseFile").addEventListener("click", function () {
+      document.getElementById("fileInput").click();
+    });
+
+    document.getElementById("fileInput").addEventListener("change", updateFileName);
+
+    function updateFileName() {
+      const file = document.getElementById("fileInput").files[0];
+      document.getElementById("fileName").textContent = file ? file.name : t("file.none");
+    }
+
+    document.getElementById("loginForm").addEventListener("submit", function (event) {
+      event.preventDefault();
+      const submittedToken = document.getElementById("tokenInput").value;
+
+      fetch(LOGIN_URL, {
+        method: "POST",
+        body: submittedToken
+      })
+        .then(function (response) {
+          if (response.ok) {
+            token = submittedToken;
+            document.getElementById("loginSection").style.display = "none";
+            document.getElementById("appSection").style.display = "block";
+            setHeading("app.title");
+            showBucketName();
+            listObjects();
+          } else {
+            showServerError(response);
+          }
+        })
+        .catch(showClientError);
+    });
+
+    function showBucketName() {
+      fetch(BUCKET_NAME_URL, { headers: authHeaders() })
+        .then(function (response) {
+          if (response.ok) {
+            response.text().then(function (text) {
+              document.getElementById("bucket-name").textContent = text;
+            });
+          } else {
+            showServerError(response);
+          }
+        })
+        .catch(showClientError);
+    }
+
+    function formatTime(isoString) {
+      const d = new Date(isoString);
+      if (isNaN(d)) {
+        return isoString;
+      }
+      return d.toLocaleString(lang === "vi" ? "vi-VN" : "en-US", {
+        year: "numeric", month: "2-digit", day: "2-digit",
+        hour: "2-digit", minute: "2-digit", hour12: lang !== "vi"
+      });
+    }
+
+    function noteText(object) {
+      const english = object.noteEN != null ? object.noteEN : (object.note || "");
+      return lang === "vi" ? (object.noteVI || "") : english;
+    }
+
+    function listObjects() {
+      fetch(LIST_URL, { headers: authHeaders() })
+        .then(function (response) {
+          if (!response.ok) {
+            showServerError(response);
+            return;
+          }
+          response.json().then(function (listed) {
+            objects = listed;
+            renderList();
+          });
+        })
+        .catch(showClientError);
+    }
+
+    function renderList() {
+      const table = document.createElement("table");
+      const head = document.createElement("tr");
+      ["column.key", "column.size", "column.modified", "column.note"].forEach(function (key) {
+        const th = document.createElement("th");
+        th.textContent = t(key);
+        head.appendChild(th);
+      });
+      head.appendChild(document.createElement("th"));
+      table.appendChild(head);
+
+      objects.forEach(function (object) {
+        const tr = document.createElement("tr");
+        [object.key, object.size, formatTime(object.lastModified), noteText(object)].forEach(function (value) {
+          const td = document.createElement("td");
+          td.textContent = value;
+          tr.appendChild(td);
+        });
+        const action = document.createElement("td");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = t("button.download");
+        button.addEventListener("click", function () {
+          downloadObject(object.key);
+        });
+        action.appendChild(button);
+        tr.appendChild(action);
+        table.appendChild(tr);
+      });
+
+      document.getElementById("list").replaceChildren(table);
+    }
+
+    function downloadObject(key) {
+      fetch(DOWNLOAD_URL + "?key=" + encodeURIComponent(key), { headers: authHeaders() })
+        .then(function (response) {
+          if (!response.ok) {
+            showServerError(response);
+            return;
+          }
+          response.blob().then(function (blob) {
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = key;
+            a.click();
+            URL.revokeObjectURL(a.href);
+          });
+        })
+        .catch(showClientError);
+    }
+
+    document.getElementById("uploadForm").addEventListener("submit", function (event) {
+      event.preventDefault();
+      const file = document.getElementById("fileInput").files[0];
+      if (!file) {
+        alert(t("error.noFile"));
+        return;
+      }
+      const note = document.getElementById("noteInput").value;
+
+      fetch(UPLOAD_URL, {
+        method: "POST",
+        headers: Object.assign(
+          { "X-Filename": file.name, "X-Note": encodeURIComponent(note) },
+          authHeaders()),
+        body: file
+      })
+        .then(function (response) {
+          if (response.ok) {
+            event.target.reset();
+            updateFileName();
+            listObjects();
+          } else {
+            showServerError(response);
+          }
+        })
+        .catch(showClientError);
+    });
+
+    applyI18n();
+  </script>
+</body>
+</html>
