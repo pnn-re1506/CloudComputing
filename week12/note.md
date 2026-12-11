@@ -1,0 +1,1 @@
+Adding delete (files) and edit (notes) capabilities
